@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# conv - re-encode an mp4 with libx265, optionally trimming it.
+#
+# Usage: conv -i INPUT [-c CRF] [-o OUTPUT] [-s START] [-d DURATION]
+#   conv -i stamp_bla.mp4
+#   conv -i stamp_bla.mp4 -o output.mp4 -s 10:00 -d 2:00
+
+set -euo pipefail
+
+usage() {
+    local name
+    name=$(basename "$0")
+    cat <<USAGE
+Usage: $name -i INPUT [-c CRF] [-o OUTPUT] [-s START] [-d DURATION]
+
+  -i, --input FILE       input file (mandatory)
+  -c, --crf N            x265 quality 0-51 (default: 42)
+  -o, --output FILE      output file (default: out.mp4)
+  -s, --start TIME       start time, e.g. 1:10 or 1:12:22 (default: 00:00)
+  -d, --duration TIME    duration, e.g. 2:00 (default: until the end)
+  -h, --help             show this help
+
+  e.g. $name -i stamp_bla.mp4
+       $name -i stamp_bla.mp4 -o blo.mp4
+       $name -i stamp_bla.mp4 -s 10:00 -d 2:00
+USAGE
+    exit "${1:-0}"
+}
+
+die() { echo "Error: $*" >&2; exit 1; }
+
+[[ $# -eq 0 ]] && usage
+
+input=
+crf=42
+output=out.mp4
+start=00:00
+duration=
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        -h|--help) usage ;;
+        -i|--input|-c|--crf|-o|--output|-s|--start|-d|--duration|-t)
+            [[ $# -ge 2 ]] || die "option '$1' needs a value"
+            case $1 in
+                -i|--input)       input=$2 ;;
+                -c|--crf)         crf=$2 ;;
+                -o|--output)      output=$2 ;;
+                -s|--start)       start=$2 ;;
+                -d|--duration|-t) duration=$2 ;;
+            esac
+            shift 2 ;;
+        *) echo "Error: unknown option '$1'" >&2; usage 1 ;;
+    esac
+done
+
+time_re='^[0-9]+(:[0-9]{1,2}){0,2}(\.[0-9]+)?$'
+
+[[ -n $input ]] || { echo "Error: input file is mandatory (-i)" >&2; usage 1; }
+[[ -f $input ]] || die "input file '$input' not found"
+[[ $crf =~ ^[0-9]+$ ]] && (( crf <= 51 )) || die "CRF must be an integer 0-51"
+[[ $start =~ $time_re ]] || die "invalid start time '$start'"
+[[ -z $duration || $duration =~ $time_re ]] || die "invalid duration '$duration'"
+
+trim=(-ss "$start")
+[[ -n $duration ]] && trim+=(-t "$duration")
+
+exec ffmpeg -i "$input" -vcodec libx265 -crf "$crf" "${trim[@]}" "$output"

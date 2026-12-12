@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# x265cat - join several mp4 files into one and re-encode it with libx265.
+#
+# Usage: x265cat INPUT1 INPUT2 [INPUT3 ...] CRF OUTPUT
+#   x265cat input1.mp4 input2.mp4 input3.mp4 42 output.mp4
+#
+# Inputs are joined in the order given. All clips are scaled (letterboxed if
+# needed) to the resolution of the first input. Audio is kept only if every
+# input has an audio track.
+
+set -euo pipefail
+
+usage() {
+    echo "Usage: $(basename "$0") INPUT1 INPUT2 [INPUT3 ...] CRF OUTPUT" >&2
+    echo "  e.g. $(basename "$0") input1.mp4 input2.mp4 input3.mp4 42 output.mp4" >&2
+    exit 1
+}
+
+[[ $# -lt 4 ]] && usage
+
+args=("$@")
+output=${args[-1]}
+crf=${args[-2]}
+inputs=("${args[@]:0:$#-2}")
+
+[[ $crf =~ ^[0-9]+$ ]] && (( crf <= 51 )) || { echo "Error: CRF must be an integer 0-51 (got '$crf')" >&2; exit 1; }
+
+for f in "${inputs[@]}"; do
+    [[ -f $f ]] || { echo "Error: input file '$f' not found" >&2; exit 1; }
+done
+
+# Target resolution comes from the first input
+read -r width height < <(ffprobe -v error -select_streams v:0 \
+    -show_entries stream=width,height -of csv=p=0:s=x "${inputs[0]}" | tr x ' ')
+
+# Keep audio only if every input has an audio stream
+audio=1
+for f in "${inputs[@]}"; do
+    if [[ -z $(ffprobe -v error -select_streams a:0 -show_entries stream=index -of csv=p=0 "$f") ]]; then
+        echo "Note: '$f' has no audio, output will be video only" >&2
+        audio=0
+        break
+    fi
+done
+
+ffargs=()
+filter=""
+concat_in=""
+n=${#inputs[@]}
+for i in "${!inputs[@]}"; do
+    ffargs+=(-i "${inputs[$i]}")
+    filter+="[$i:v:0]scale=${width}:${height}:force_original_aspect_ratio=decrease,"
+    filter+="pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1[v$i];"
+    concat_in+="[v$i]"
+    if (( audio )); then
+        filter+="[$i:a:0]aresample=48000,aformat=channel_layouts=stereo[a$i];"
+        concat_in+="[a$i]"
+    fi
+done
+
+if (( audio )); then
+    filter+="${concat_in}concat=n=${n}:v=1:a=1[v][a]"
+    maps=(-map "[v]" -map "[a]")
+else
+    filter+="${concat_in}concat=n=${n}:v=1:a=0[v]"
+    maps=(-map "[v]")
+fi
+
+exec ffmpeg "${ffargs[@]}" -filter_complex "$filter" "${maps[@]}" \
+    -vcodec libx265 -crf "$crf" "$output"
