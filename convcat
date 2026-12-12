@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# x265cat - join several mp4 files into one and re-encode it with libx265.
+# convcat - join several mp4 files into one and re-encode it with libx265.
 #
-# Usage: x265cat INPUT1 INPUT2 [INPUT3 ...] CRF OUTPUT
-#   x265cat input1.mp4 input2.mp4 input3.mp4 42 output.mp4
+# Usage: convcat INPUT1 INPUT2 [INPUT3 ...] CRF OUTPUT
+#   convcat input1.mp4 input2.mp4 input3.mp4 42 output.mp4
 #
 # Inputs are joined in the order given. All clips are scaled (letterboxed if
 # needed) to the resolution of the first input. Audio is kept only if every

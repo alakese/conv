@@ -1,33 +1,56 @@
 #!/usr/bin/env bash
-# conv - re-encode an mp4 with libx265, optionally trimming it.
+# conv - re-encode an mp4 with libx265, optionally trimming it and cutting
+# one interval out of it.
 #
 # Usage: conv -i INPUT [-c CRF] [-o OUTPUT] [-s START] [-d DURATION]
+#             [--ignore TIME | --ignore-from TIME --ignore-to TIME]
 #   conv -i stamp_bla.mp4
 #   conv -i stamp_bla.mp4 -o output.mp4 -s 10:00 -d 2:00
+#   conv -i stamp_bla.mp4 --ignore-from 0:53 --ignore-to 1:10
 
 set -euo pipefail
+export LC_ALL=C   # decimal point, not comma, in awk output
 
 usage() {
     local name
     name=$(basename "$0")
     cat <<USAGE
 Usage: $name -i INPUT [-c CRF] [-o OUTPUT] [-s START] [-d DURATION]
+          [--ignore TIME | --ignore-from TIME --ignore-to TIME]
 
   -i, --input FILE       input file (mandatory)
   -c, --crf N            x265 quality 0-51 (default: 42)
   -o, --output FILE      output file (default: out.mp4)
   -s, --start TIME       start time, e.g. 1:10 or 1:12:22 (default: 00:00)
   -d, --duration TIME    duration, e.g. 2:00 (default: until the end)
+  --ignore TIME          drop the one second starting at TIME, e.g. 0:53
+                         drops 0:53-0:54 (keeps up to 0:52 and from 0:54)
+  --ignore-from TIME     drop everything from TIME ...
+  --ignore-to TIME       ... up to TIME (both must be given together)
   -h, --help             show this help
+
+  All times are positions in the input file. The ignored part must lie
+  inside the -s/-d window.
 
   e.g. $name -i stamp_bla.mp4
        $name -i stamp_bla.mp4 -o blo.mp4
        $name -i stamp_bla.mp4 -s 10:00 -d 2:00
+       $name -i stamp_bla.mp4 --ignore 0:53
+       $name -i stamp_bla.mp4 -s 1:11 -d 2:00 --ignore-from 1:33 --ignore-to 1:40
 USAGE
     exit "${1:-0}"
 }
 
 die() { echo "Error: $*" >&2; exit 1; }
+
+# to_seconds TIME: "1:02:03.5" -> 3723.5
+to_seconds() {
+    awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; printf "%.6f\n", s }' <<<"$1"
+}
+
+# calc EXPR: float arithmetic/comparison via awk (comparisons print 1 or 0)
+calc() { awk "BEGIN { printf \"%.6f\n\", $1 }"; }
+is_true() { [[ $(awk "BEGIN { print (($1) ? 1 : 0) }") == 1 ]]; }
 
 [[ $# -eq 0 ]] && usage
 
@@ -36,11 +59,14 @@ crf=42
 output=out.mp4
 start=00:00
 duration=
+ignore=
+ignore_from=
+ignore_to=
 
 while [[ $# -gt 0 ]]; do
     case $1 in
         -h|--help) usage ;;
-        -i|--input|-c|--crf|-o|--output|-s|--start|-d|--duration|-t)
+        -i|--input|-c|--crf|-o|--output|-s|--start|-d|--duration|-t|--ignore|--ignore-from|--ignore-to)
             [[ $# -ge 2 ]] || die "option '$1' needs a value"
             case $1 in
                 -i|--input)       input=$2 ;;
@@ -48,6 +74,9 @@ while [[ $# -gt 0 ]]; do
                 -o|--output)      output=$2 ;;
                 -s|--start)       start=$2 ;;
                 -d|--duration|-t) duration=$2 ;;
+                --ignore)         ignore=$2 ;;
+                --ignore-from)    ignore_from=$2 ;;
+                --ignore-to)      ignore_to=$2 ;;
             esac
             shift 2 ;;
         *) echo "Error: unknown option '$1'" >&2; usage 1 ;;
@@ -62,7 +91,77 @@ time_re='^[0-9]+(:[0-9]{1,2}){0,2}(\.[0-9]+)?$'
 [[ $start =~ $time_re ]] || die "invalid start time '$start'"
 [[ -z $duration || $duration =~ $time_re ]] || die "invalid duration '$duration'"
 
+if [[ -z $ignore && -z $ignore_from && -z $ignore_to ]]; then
+    trim=(-ss "$start")
+    [[ -n $duration ]] && trim+=(-t "$duration")
+
+    exec ffmpeg -i "$input" -vcodec libx265 -crf "$crf" "${trim[@]}" "$output"
+fi
+
+# --- cut one interval out ---------------------------------------------------
+
+if [[ -n $ignore ]]; then
+    [[ -z $ignore_from && -z $ignore_to ]] \
+        || die "use either --ignore or --ignore-from/--ignore-to, not both"
+    [[ $ignore =~ $time_re ]] || die "invalid ignore time '$ignore'"
+    from_s=$(to_seconds "$ignore")
+    to_s=$(calc "$from_s + 1")
+else
+    [[ -n $ignore_from && -n $ignore_to ]] \
+        || die "--ignore-from and --ignore-to must be given together (use -s/-d to cut the start or end)"
+    [[ $ignore_from =~ $time_re ]] || die "invalid ignore-from time '$ignore_from'"
+    [[ $ignore_to =~ $time_re ]] || die "invalid ignore-to time '$ignore_to'"
+    from_s=$(to_seconds "$ignore_from")
+    to_s=$(to_seconds "$ignore_to")
+    is_true "$from_s < $to_s" || die "--ignore-from ($ignore_from) must be before --ignore-to ($ignore_to)"
+fi
+
+start_s=$(to_seconds "$start")
+if [[ -n $duration ]]; then
+    end_s=$(calc "$start_s + $(to_seconds "$duration")")
+else
+    end_s=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$input") \
+        || die "could not read the duration of '$input'"
+    [[ -n $end_s ]] || die "could not read the duration of '$input'"
+fi
+
+is_true "$from_s >= $start_s" \
+    || die "ignored part starts before the start time ($start)"
+is_true "$to_s <= $end_s" \
+    || die "ignored part ends after the end of the range (at $(awk "BEGIN { print $end_s + 0 }")s)"
+is_true "!($from_s == $start_s && $to_s >= $end_s)" \
+    || die "ignored part covers the whole range, nothing left to encode"
+
+# Seeking on the input resets timestamps to 0 at START, so use relative times.
+# Keep [0, f) and [t, end), each cut with trim/atrim, then join them with concat.
+f=$(calc "$from_s - $start_s")
+t=$(calc "$to_s - $start_s")
+
+has_audio=$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$input")
+
+parts=()                                # trim options of the kept parts
+is_true "$f > 0" && parts+=("end=$f")
+is_true "$to_s < $end_s" && parts+=("start=$t")
+
+graph= labels=
+for i in "${!parts[@]}"; do
+    graph+="[0:v]trim=${parts[i]},setpts=PTS-STARTPTS[v$i];"
+    labels+="[v$i]"
+    if [[ -n $has_audio ]]; then
+        graph+="[0:a]atrim=${parts[i]},asetpts=PTS-STARTPTS[a$i];"
+        labels+="[a$i]"
+    fi
+done
+maps=(-map "[v]")
+if [[ -n $has_audio ]]; then
+    graph+="${labels}concat=n=${#parts[@]}:v=1:a=1[v][a]"
+    maps+=(-map "[a]")
+else
+    graph+="${labels}concat=n=${#parts[@]}:v=1:a=0[v]"
+fi
+
 trim=(-ss "$start")
 [[ -n $duration ]] && trim+=(-t "$duration")
 
-exec ffmpeg -i "$input" -vcodec libx265 -crf "$crf" "${trim[@]}" "$output"
+exec ffmpeg "${trim[@]}" -i "$input" -filter_complex "$graph" "${maps[@]}" \
+    -vcodec libx265 -crf "$crf" "$output"
