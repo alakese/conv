@@ -9,7 +9,7 @@ To make it available system-wide, copy it into /usr/local/bin. That needs sudo, 
 
 
 Usage (input files first, then quality, then the output file):
-x265cat input1.mp4 input2.mp4 input3.mp4 42 output.mp4
+convcat input1.mp4 input2.mp4 input3.mp4 42 output.mp4
 
 To make it available system-wide, the same as before:
-! sudo install -m 755 /home/minipc/Development/FFMPEG/x265cat /usr/local/bin/x265cat
+! sudo install -m 755 /home/minipc/Development/FFMPEG/convcat /usr/local/bin/convcat
